@@ -51,6 +51,8 @@ type ClientConfig struct {
 	CAFile         string
 	ServerName     string
 	Exposes        map[string]string
+	ExposeModes    map[string]string
+	ExposeCAFiles  []string
 	Forwards       []Forward
 	AllowClients   map[string]struct{}
 	RevokedSerials map[string]struct{}
@@ -146,7 +148,7 @@ func ParseServer(args []string, out io.Writer) (*ServerConfig, error) {
 func ParseClient(args []string, out io.Writer) (*ClientConfig, error) {
 	fs := flag.NewFlagSet("client", flag.ContinueOnError)
 	fs.SetOutput(out)
-	var exposes, forwards, allowed, revoked stringList
+	var exposes, exposeModes, exposeCAs, forwards, allowed, revoked stringList
 	var verbose bool
 	cfg := &ClientConfig{}
 	fs.StringVar(&cfg.Server, "server", "", "relay server address, e.g. relay.example.com:7000")
@@ -156,6 +158,8 @@ func ParseClient(args []string, out io.Writer) (*ClientConfig, error) {
 	fs.StringVar(&cfg.CAFile, "ca", "", "CA certificate used to verify the relay and peers")
 	fs.StringVar(&cfg.ServerName, "server-name", "", "override the relay TLS server name")
 	fs.Var(&exposes, "expose", "expose a named service: name=host:port (repeatable)")
+	fs.Var(&exposeModes, "expose-mode", "per-service mode: name=auto|http|https|tcp (repeatable)")
+	fs.Var(&exposeCAs, "expose-ca", "extra CA certificate used to verify HTTPS upstreams (repeatable)")
 	fs.Var(&forwards, "forward", "local forward: listen=target/service (repeatable)")
 	fs.Var(&allowed, "allow-client", "allow only this client to access exposed services (repeatable)")
 	fs.Var(&revoked, "revoked-serial", "revoke this client certificate serial, decimal or 0x-hex (repeatable)")
@@ -214,6 +218,11 @@ func ParseClient(args []string, out io.Writer) (*ClientConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--expose: %w", err)
 	}
+	cfg.ExposeModes, err = parseExposeModes(exposeModes, cfg.Exposes)
+	if err != nil {
+		return nil, fmt.Errorf("--expose-mode: %w", err)
+	}
+	cfg.ExposeCAFiles = []string(exposeCAs)
 	cfg.Forwards, err = parseForwards(forwards)
 	if err != nil {
 		return nil, fmt.Errorf("--forward: %w", err)
@@ -244,12 +253,60 @@ func parseExposes(values []string) (map[string]string, error) {
 		if err := validateHostPort(addr, false); err != nil {
 			return nil, fmt.Errorf("service %q: %w", name, err)
 		}
+		host, _, _ := net.SplitHostPort(addr)
+		if err := validateExposeHost(host); err != nil {
+			return nil, fmt.Errorf("service %q: %w", name, err)
+		}
 		if _, exists := out[name]; exists {
 			return nil, fmt.Errorf("duplicate service name %q", name)
 		}
 		out[name] = addr
 	}
 	return out, nil
+}
+
+func parseExposeModes(values []string, exposes map[string]string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(values))
+	for _, raw := range values {
+		name, mode, ok := strings.Cut(raw, "=")
+		if !ok {
+			return nil, fmt.Errorf("%q must be name=mode", raw)
+		}
+		name = strings.TrimSpace(name)
+		mode = strings.ToLower(strings.TrimSpace(mode))
+		if !protocol.ValidServiceName(name) {
+			return nil, fmt.Errorf("invalid service name %q", name)
+		}
+		switch mode {
+		case "auto", "http", "https", "tcp":
+		default:
+			return nil, fmt.Errorf("service %q: invalid mode %q (want auto, http, https or tcp)", name, mode)
+		}
+		if _, ok := exposes[name]; !ok {
+			return nil, fmt.Errorf("service %q is not declared with --expose", name)
+		}
+		if _, exists := out[name]; exists {
+			return nil, fmt.Errorf("duplicate mode for service %q", name)
+		}
+		out[name] = mode
+	}
+	return out, nil
+}
+
+func validateExposeHost(host string) error {
+	if host == "" {
+		return errors.New("missing host")
+	}
+	if net.ParseIP(host) != nil {
+		return nil
+	}
+	if strings.ContainsAny(host, " \t\r\n/\\") {
+		return fmt.Errorf("invalid host %q", host)
+	}
+	return nil
 }
 
 func parseForwards(values []string) ([]Forward, error) {

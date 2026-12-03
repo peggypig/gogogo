@@ -42,6 +42,8 @@ type Client struct {
 	innerClient *tls.Config
 	streams     chan struct{}
 
+	httpExposes map[string]*httpExpose
+
 	direct   *direct.Manager
 	directUp atomic.Bool
 
@@ -93,6 +95,11 @@ func New(cfg *config.ClientConfig, logger *slog.Logger) (*Client, error) {
 		streams:     make(chan struct{}, cfg.MaxStreams),
 		ready:       make(chan struct{}),
 	}
+	httpExposes, err := buildHTTPExposes(cfg, logger)
+	if err != nil {
+		return nil, fmt.Errorf("http exposes: %w", err)
+	}
+	c.httpExposes = httpExposes
 	if cfg.Direct == "auto" {
 		directServer, err := transport.DirectServerTLS(cfg.CertFile, cfg.KeyFile, cfg.CAFile)
 		if err != nil {
@@ -588,30 +595,8 @@ func (c *Client) handleOpen(ctx context.Context, stream *yamux.Stream, msg *prot
 		return
 	}
 
-	dialer := &net.Dialer{Timeout: c.cfg.ConnectTimeout, KeepAlive: 30 * time.Second}
-	target, err := dialer.DialContext(ctx, "tcp", targetAddr)
-	if err != nil {
-		reject("dial local service failed", "from", msg.From, "service", msg.Service, "address", targetAddr, "error", err)
-		return
-	}
-	if tcp, ok := target.(*net.TCPConn); ok {
-		_ = tcp.SetKeepAlive(true)
-		_ = tcp.SetKeepAlivePeriod(30 * time.Second)
-	}
-	defer target.Close()
-
 	c.logger.Info("relay accepted", "from", msg.From, "service", msg.Service, "address", targetAddr)
-	started := time.Now()
-	res := proxy.Relay(tlsConn, target)
-	c.logger.Info("relay served",
-		"from", msg.From,
-		"service", msg.Service,
-		"address", targetAddr,
-		"from_bytes", res.FromB,
-		"to_bytes", res.FromA,
-		"duration", time.Since(started).Round(time.Millisecond).String(),
-		"error", res.Err,
-	)
+	c.serveExposed(ctx, tlsConn, targetAddr, msg.From, msg.Service)
 }
 
 func sleepContext(ctx context.Context, d time.Duration) bool {

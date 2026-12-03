@@ -15,7 +15,6 @@ import (
 	"gogogo/internal/config"
 	"gogogo/internal/pki"
 	"gogogo/internal/protocol"
-	"gogogo/internal/proxy"
 	"gogogo/internal/transport"
 )
 
@@ -443,6 +442,9 @@ func (c *Client) handleDirectIncoming(peer string, raw net.Conn) {
 		return
 	}
 
+	// Dial before the acknowledgement so a dead local target is reported to B
+	// immediately. The HTTP path closes this connection and lets the reverse
+	// proxy dial its own; the raw path reuses it.
 	dialer := &net.Dialer{Timeout: c.cfg.ConnectTimeout, KeepAlive: 30 * time.Second}
 	target, err := dialer.DialContext(context.Background(), "tcp", targetAddr)
 	if err != nil {
@@ -456,29 +458,18 @@ func (c *Client) handleDirectIncoming(peer string, raw net.Conn) {
 		_ = tcp.SetKeepAlive(true)
 		_ = tcp.SetKeepAlivePeriod(30 * time.Second)
 	}
-	defer target.Close()
 
 	if err := protocol.WriteMessage(tlsConn, &protocol.Message{
 		Type: protocol.TypeDirectOpenAck, From: c.cfg.Name, To: peer,
 	}); err != nil {
+		_ = target.Close()
 		reject("send direct open acknowledgement failed", "from", peer, "error", err)
 		return
 	}
 	_ = tlsConn.SetDeadline(time.Time{})
 
 	c.logger.Info("direct accepted", "from", peer, "service", open.Service, "address", targetAddr)
-	started := time.Now()
-	res := proxy.Relay(tlsConn, target)
-	c.logger.Info("direct served",
-		"path", "direct",
-		"from", peer,
-		"service", open.Service,
-		"address", targetAddr,
-		"from_bytes", res.FromB,
-		"to_bytes", res.FromA,
-		"duration", time.Since(started).Round(time.Millisecond).String(),
-		"error", res.Err,
-	)
+	c.serveExposedWith(context.Background(), tlsConn, targetAddr, peer, open.Service, target)
 }
 
 // relayFeatures returns whether the relay advertised direct support and the

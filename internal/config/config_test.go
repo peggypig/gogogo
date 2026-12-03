@@ -200,6 +200,30 @@ func TestParseClient(t *testing.T) {
 	}
 }
 
+func TestParseExposeModesAndCAs(t *testing.T) {
+	cfg, err := ParseClient(append(baseClientArgs(),
+		"--expose", "web=example.com:443",
+		"--expose", "raw=127.0.0.1:22",
+		"--expose", "plain=example.com:80",
+		"--expose-mode", "web=https",
+		"--expose-mode", "raw=tcp",
+		"--expose-ca", "/tmp/extra-ca.pem",
+		"--expose-ca", "/tmp/other-ca.pem",
+	), io.Discard)
+	if err != nil {
+		t.Fatalf("ParseClient: %v", err)
+	}
+	if cfg.ExposeModes["web"] != "https" || cfg.ExposeModes["raw"] != "tcp" {
+		t.Fatalf("expose modes = %+v", cfg.ExposeModes)
+	}
+	if _, ok := cfg.ExposeModes["plain"]; ok {
+		t.Fatal("plain should default to auto")
+	}
+	if len(cfg.ExposeCAFiles) != 2 || cfg.ExposeCAFiles[0] != "/tmp/extra-ca.pem" {
+		t.Fatalf("expose CAs = %+v", cfg.ExposeCAFiles)
+	}
+}
+
 func TestParseClientValidation(t *testing.T) {
 	cases := []struct {
 		name string
@@ -211,6 +235,11 @@ func TestParseClientValidation(t *testing.T) {
 		{"duplicate service", append(baseClientArgs(), "--expose", "ssh=127.0.0.1:22", "--expose", "ssh=127.0.0.1:23")},
 		{"bad target port", append(baseClientArgs(), "--expose", "ssh=127.0.0.1:70000")},
 		{"missing target host", append(baseClientArgs(), "--expose", "ssh=:22")},
+		{"bad target host", append(baseClientArgs(), "--expose", "ssh=bad host:22")},
+		{"mode without expose", append(baseClientArgs(), "--expose-mode", "web=https")},
+		{"bad mode", append(baseClientArgs(), "--expose", "web=example.com:443", "--expose-mode", "web=udp")},
+		{"mode missing value", append(baseClientArgs(), "--expose", "web=example.com:443", "--expose-mode", "web")},
+		{"duplicate mode", append(baseClientArgs(), "--expose", "web=example.com:443", "--expose-mode", "web=http", "--expose-mode", "web=https")},
 		{"bad forward", append(baseClientArgs(), "--forward", "127.0.0.1:2222")},
 		{"bad forward client", append(baseClientArgs(), "--forward", "127.0.0.1:2222=A/ssh")},
 		{"bad forward service", append(baseClientArgs(), "--forward", "127.0.0.1:2222=a/")},

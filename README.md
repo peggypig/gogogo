@@ -34,6 +34,7 @@
 - **透明直连与回退**：双方都启用直连时，后台自动协商并保持 QUIC 路径；本地连接只在直连已就绪时使用它，否则立即走 relay。直连建立失败、超时或被拒绝都不会暴露给本地调用方。
 - **严格的证书启动校验**：证书/私钥匹配、CA 链、有效期、EKU、CN、私钥文件权限（Unix 上必须为 `0600`）全部检查通过才启动。
 - **最小权限暴露**：A 只有通过 `--expose` 声明的服务可被访问，relay 永远不知道 A 的真实内网地址；直连同样要求服务已声明。
+- **HTTP/HTTPS 上游可选**：A 可以在不改变 `--expose` / `--forward` 语法的情况下访问内网 HTTP 站点，并按域名重写 `Host`/注入 SNI；协议识别只在 A 侧完成，relay 和 B 仍然只看到密文 TCP。
 - **默认认证即可访问**：任何由同一 CA 签发且通过认证的客户端都可访问；可用 `--allow-client` 收紧，A 侧还会再次校验内层证书 CN 与 relay 声明的来源一致。直连入口重复执行同一套 allowlist 与吊销检查。
 - **吊销**：relay、A、B 都支持 `--revoked-serial`，以十进制或 `0x` 十六进制填写。
 - **连接与流限制**：relay 限制并发连接和每客户端并发转发流；A/B 也限制本地并发流。
@@ -43,6 +44,8 @@
 ## 非目标
 
 v1 明确不包含：TUN、SOCKS5、UDP 业务转发、公网服务端口、Web 控制台、端口敲门/SPA、多租户计费。直连使用 UDP/QUIC 作为传输，但不提供任意 UDP 服务转发；relay 的业务流仍只支持 TCP。
+
+HTTP 支持同样刻意保持最小：A 只做 `Host`/SNI 重写和普通反向代理，不对客户端发出的 TLS 做终止或中间人、不签发本地证书、不改写客户端 TLS `ClientHello`；HTTPS 上游模式下 A 只是一个普通的 TLS 客户端。因此客户端直连 `https://127.0.0.1:<forward-port>` 时，SNI 仍是 `127.0.0.1`；这种场景请使用 `--expose-mode name=tcp` 让 A 原样透传，或由客户端自行通过 `--resolve`/自定义 SNI 访问。
 
 ## 构建
 
@@ -180,6 +183,46 @@ ssh -p 2222 user@127.0.0.1
 - **限制**：对称 NAT、严格的企业防火墙或禁用 UDP 的网络可能无法直连；这只会失去优化，不影响 relay 路径的正确性。双方必须都启用直连，且 relay 的 UDP 观测端口可达（仅在需要公网映射候选时）。
 - **关闭方式**：`--direct off` 可分别关闭 relay 的直连能力或节点的直连能力；任意一侧关闭后不会建立直连。
 
+## HTTP/HTTPS 上游
+
+`--expose name=host:port` 和 `--forward listen=target/service` 的语法不变。A 在完成内层 TLS 认证后，对每条连接嗅探首字节，再决定如何处理：
+
+- **HTTP/1.x**：走内置反向代理，把请求的 `Host` 重写为 `--expose` 中的域名（默认端口会省略端口），从而命中 nginx 的 `server_name`；请求体和响应（包括 SSE 等流式响应）边读边转发。
+- **TLS ClientHello**：原样透传，客户端自己的 SNI 和证书校验继续生效，A 不终止 TLS。
+- **其他字节或首轮静默超时（500ms）**：按原始 TCP 透传，SSH/MySQL 等协议行为不变。
+
+上游是 HTTP 还是 HTTPS 无法只靠字节嗅探确定。默认按端口推断：`443`/`8443` 用 HTTPS，其他用 HTTP；不确定时用 `--expose-mode` 显式指定：
+
+| `--expose-mode` | 行为 |
+| --- | --- |
+| `auto`（默认） | 嗅探 HTTP/TLS，其余按 TCP 透传 |
+| `http` | 强制按 HTTP 反向代理转发 |
+| `https` | 强制按 HTTPS 反向代理转发（自动注入 SNI 并校验证书） |
+| `tcp` | 跳过嗅探，始终原样透传（SSH、数据库、自定义协议） |
+
+HTTPS 上游如果使用内网/自签 CA，可重复传入 `--expose-ca FILE` 追加信任根；未提供时使用系统根证书。
+
+示例：A 在内网通过域名访问 nginx：
+
+```bash
+# A
+gogogo client ... \
+  --expose openwrt=a.com:80 \
+  --expose nas=nas.lan:443 --expose-mode nas=https
+
+# B（本地仍使用普通 http://127.0.0.1:8080）
+gogogo client ... --forward 127.0.0.1:8080=office/openwrt
+
+curl http://127.0.0.1:8080/v1/chat/completions
+```
+
+注意：
+
+- 反向代理模式会拒绝 `CONNECT`，避免把暴露端口变成通用代理。
+- h2c（明文 HTTP/2）目前按原始 TCP 透传，不做 `Host` 重写；请让客户端使用 HTTP/1.1，或让上游自行处理。
+- 嗅探只等待首轮字节；如果客户端建立连接后超过 500ms 才发送 HTTP 请求，可能被判为原始 TCP。对这类客户端请显式使用 `--expose-mode name=http`。
+- 直连（QUIC）路径使用同一套嗅探、HTTP 代理和上游拨号逻辑。
+
 ## 参数说明
 
 ### `gogogo server`
@@ -210,6 +253,8 @@ ssh -p 2222 user@127.0.0.1
 | `--cert` / `--key` / `--ca` | 必填 | 节点证书、私钥、CA |
 | `--server-name` | 取 `--server` 主机名 | relay 证书校验名 |
 | `--expose` | 空 | `name=host:port`，可重复 |
+| `--expose-mode` | `auto` | `name=auto\|http\|https\|tcp`，可重复；覆盖按端口推断的上游协议 |
+| `--expose-ca` | 系统根证书 | 追加用于校验 HTTPS 上游的 CA 文件，可重复 |
 | `--forward` | 空 | `listen=target/service`，可重复 |
 | `--allow-client` | 空 | 仅允许这些节点访问本机暴露的服务，可重复 |
 | `--revoked-serial` | 空 | 吊销的对端证书序列号，可重复 |
@@ -287,6 +332,7 @@ install -m 0644 pki/nodes/a/tls.crt pki/ca.crt /etc/gogogo/a/
 - **B 报 `x509: certificate is valid for ...`**：`--server-name` 与 relay 证书 SAN 不一致。
 - **B 报 `target offline`**：A 尚未注册或已断线；relay 开启 `-v` 后会记录该事件。
 - **B 报 `service not exposed`**：A 没有用 `--expose` 声明该名字，或名字拼写不一致。
+- **内网站点返回 404 或默认站点**：确认 `--expose` 的目标写的是域名（例如 `openwrt=a.com:80`）而不是 IP，A 才会把 `Host` 重写为该域名；HTTPS 上游不在 443/8443 时加 `--expose-mode name=https`；`--expose-mode name=tcp` 会跳过 `Host` 重写。
 - **`end-to-end TLS handshake failed`**：A 的内层证书问题、A 侧 `--allow-client` 拒绝、或 A 的本地目标端口拒绝连接。
 - **本地端口连不上**：确认 `--forward` 的监听地址；不带主机名时只绑定 `127.0.0.1`。
 - **直连没有生效**：确认 relay 与两端都没有 `--direct off`，relay 的 UDP 端口可达；用 `-v` 查看 `direct path ready`。debug 日志会记录回退原因。对称 NAT 或禁用 UDP 时保持 relay 是预期行为。
@@ -321,6 +367,12 @@ go test -race ./... -count=1
 集成测试覆盖：
 
 - 完整的 B → relay → A → echo 服务转发；
+- HTTP 上游的 `Host` 重写（显式 `http` 与自动嗅探两条路径）；
+- HTTPS 上游的 `Host` 重写与 SNI 注入；
+- TLS ClientHello 原样透传；
+- SSE 流式响应不被缓冲；
+- HTTP/1.1 keep-alive 复用同一条隧道连接；
+- 直连路径上的 HTTP 转发；
 - relay 重启、A 重启后的自动重连；
 - hello 名称与证书 CN 不一致、跨 CA 证书、吊销序列号、错误信任根等认证失败场景；
 - 未暴露服务的拒绝；
