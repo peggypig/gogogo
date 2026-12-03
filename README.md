@@ -74,6 +74,17 @@ bin/gogogo version
 
 可用 `make VERSION=v1.2.3 BUILD_TIME=2026-12-02T10:00:00Z` 覆盖；Docker 构建对应 `--build-arg VERSION=... --build-arg BUILD_TIME=...`。直接执行 `go build` 时两个值不注入，`version` 只显示 `gogogo dev`。
 
+### GitHub Releases
+
+推送 `v*` 标签会触发 `.github/workflows/release.yml`：先运行 `go vet` 和测试，再通过 `make release` 构建六个平台的二进制，生成 `checksums.txt`，并创建对应的 GitHub Release。
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Release 资产包括 `gogogo-linux-amd64`、`gogogo-linux-arm64`、`gogogo-darwin-amd64`、`gogogo-darwin-arm64`、`gogogo-windows-amd64.exe`、`gogogo-windows-arm64.exe` 和 `checksums.txt`。
+
 ## 快速开始
 
 以下命令假定域名 `relay.example.com`，A 的内网地址为 `192.168.1.50`。
