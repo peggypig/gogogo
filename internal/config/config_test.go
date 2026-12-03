@@ -28,6 +28,7 @@ func TestParseServer(t *testing.T) {
 		"--max-clients", "20",
 		"--max-streams", "64",
 		"--handshake-timeout", "5s",
+		"--status-file", "/var/run/gogogo/status.json",
 		"--log-level", "debug",
 		"--log-format", "json",
 	}, io.Discard)
@@ -36,6 +37,9 @@ func TestParseServer(t *testing.T) {
 	}
 	if cfg.Listen != ":7000" || cfg.MaxClients != 20 || cfg.MaxStreams != 64 {
 		t.Fatalf("unexpected config: %+v", cfg)
+	}
+	if cfg.StatusFile != "/var/run/gogogo/status.json" {
+		t.Fatalf("status file = %q", cfg.StatusFile)
 	}
 	if _, ok := cfg.AllowedClients["a"]; !ok {
 		t.Fatal("allowed client a missing")
@@ -153,6 +157,7 @@ func TestParseServerValidation(t *testing.T) {
 		{"bad serial", append(append([]string{}, base...), "--revoked-serial", "nope")},
 		{"bad direct", append(append([]string{}, base...), "--direct", "always")},
 		{"bad udp listen", append(append([]string{}, base...), "--udp-listen", "no-port")},
+		{"relative status file", append(append([]string{}, base...), "--status-file", "status.json")},
 		{"positional", append(append([]string{}, base...), "extra")},
 	}
 	for _, tc := range cases {

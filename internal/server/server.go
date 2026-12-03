@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -32,17 +33,26 @@ type Server struct {
 	sessions map[string]*clientSession
 	slots    chan struct{}
 
+	startedAt  time.Time
+	listenAddr string
+
+	statusImmediate  chan struct{}
+	statusStreams    chan struct{}
+	statusWG         sync.WaitGroup
+	statusGeneration atomic.Uint64
+
 	directMu   sync.RWMutex
 	directPort string
 }
 
 type clientSession struct {
-	name    string
-	serial  string
-	session *yamux.Session
-	exposes map[string]struct{}
-	streams chan struct{}
-	remote  string
+	name        string
+	serial      string
+	session     *yamux.Session
+	exposes     map[string]struct{}
+	streams     chan struct{}
+	remote      string
+	connectedAt time.Time
 
 	signalMu     sync.Mutex
 	signalWindow time.Time
@@ -68,6 +78,7 @@ func New(cfg *config.ServerConfig, logger *slog.Logger) (*Server, error) {
 		tlsConfig: tlsConfig,
 		sessions:  make(map[string]*clientSession),
 		slots:     make(chan struct{}, slotCount),
+		startedAt: time.Now().UTC(),
 	}, nil
 }
 
@@ -88,6 +99,13 @@ func Run(ctx context.Context, cfg *config.ServerConfig, logger *slog.Logger) err
 // Serve serves an already-bound listener. It is exported so tests can bind
 // 127.0.0.1:0 and discover the address before starting.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.listenAddr = ln.Addr().String()
+	if s.cfg.StatusFile != "" {
+		statusCtx, cancelStatus := context.WithCancel(ctx)
+		s.startStatus(statusCtx)
+		defer s.statusWG.Wait()
+		defer cancelStatus()
+	}
 	s.startDirectObserver(ctx, ln.Addr())
 	tlsLn := tls.NewListener(ln, s.tlsConfig)
 	done := make(chan struct{})
@@ -179,12 +197,13 @@ func (s *Server) serveConn(ctx context.Context, raw net.Conn) {
 		return
 	}
 	cs := &clientSession{
-		name:    name,
-		serial:  pki.SerialString(cert.SerialNumber),
-		session: sess,
-		exposes: make(map[string]struct{}),
-		streams: make(chan struct{}, s.cfg.MaxStreams),
-		remote:  remote,
+		name:        name,
+		serial:      pki.SerialString(cert.SerialNumber),
+		session:     sess,
+		exposes:     make(map[string]struct{}),
+		streams:     make(chan struct{}, s.cfg.MaxStreams),
+		remote:      remote,
+		connectedAt: time.Now().UTC(),
 	}
 	defer func() {
 		_ = sess.Close()
@@ -237,6 +256,7 @@ func (s *Server) serveConn(ctx context.Context, raw net.Conn) {
 	}
 	_ = ctrl.Close()
 	s.logger.Info("client registered", "client", name, "remote", remote, "services", len(exposes))
+	s.notifyStatus()
 
 	for {
 		stream, err := sess.AcceptStream()
@@ -248,8 +268,12 @@ func (s *Server) serveConn(ctx context.Context, raw net.Conn) {
 		}
 		select {
 		case cs.streams <- struct{}{}:
+			s.notifyStreams()
 			go func() {
-				defer func() { <-cs.streams }()
+				defer func() {
+					<-cs.streams
+					s.notifyStreams()
+				}()
 				s.handleBStream(ctx, cs, stream)
 			}()
 		default:
@@ -297,9 +321,13 @@ func (s *Server) register(cs *clientSession) (*clientSession, error) {
 
 func (s *Server) unregister(cs *clientSession) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sessions[cs.name] == cs {
+	removed := s.sessions[cs.name] == cs
+	if removed {
 		delete(s.sessions, cs.name)
+	}
+	s.mu.Unlock()
+	if removed {
+		s.notifyStatus()
 	}
 }
 

@@ -240,6 +240,7 @@ curl http://127.0.0.1:8080/v1/chat/completions
 | `--max-clients` | `100` | 最大已注册客户端数 |
 | `--max-streams` | `256` | 每客户端最大并发转发流 |
 | `--handshake-timeout` | `10s` | TLS/yamux/控制握手超时 |
+| `--status-file` | 空 | 将 relay 状态原子写入该绝对路径；仅供 LuCI 读取，不开放端口 |
 | `--log-level` | `off` | `off`/`debug`/`info`/`warn`/`error`；默认不输出日志 |
 | `-v` | 关 | 等价于 `--log-level info`，显式 `--log-level` 优先 |
 | `--log-format` | `text` | `text` 或 `json` |
@@ -267,6 +268,12 @@ curl http://127.0.0.1:8080/v1/chat/completions
 | `-v` | 关 | 等价于 `--log-level info`，显式 `--log-level` 优先 |
 
 服务端和客户端默认完全静默，只有启动失败等致命错误会写到 stderr。需要观察连接、转发和重连时，给对应进程加 `-v`（或显式设置 `--log-level`）。
+
+### relay 状态文件
+
+`gogogo server --status-file /var/run/gogogo/status.json` 会以原子替换的方式写出一份只读 JSON 快照，供 OpenWrt LuCI 页面读取。文件包含 relay 的 PID、监听地址、启动时间和在线客户端列表（名称、远端地址、证书序列号、连接时间、已暴露服务、当前 relay 流数），不包含任何业务数据或私钥。
+
+写入时机是事件驱动的：启动时写一次，客户端注册/断开时写一次，流数变化最多每秒合并写一次；空闲时不写，也不会作为心跳。状态文件默认不存在；不使用 LuCI 时可以不开启。目录建议为 `0700`，文件为 `0600`，路径必须是绝对路径。relay 停止后文件可能仍然存在，读者应结合进程状态判断是否有效。
 
 ### 后台运行
 
@@ -382,3 +389,7 @@ go test -race ./... -count=1
 - 直连丢失后的后台重新协商；
 - relay 中断时已建立的直连和后续新连接不受影响；
 - TLS/TCP 半关闭传播。
+
+## 许可
+
+本项目以 MIT 许可证发布，见 `LICENSE`。

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ type ServerConfig struct {
 	MaxClients       int
 	MaxStreams       int
 	HandshakeTimeout time.Duration
+	StatusFile       string
 	LogLevel         string
 	LogFormat        string
 }
@@ -93,6 +95,7 @@ func ParseServer(args []string, out io.Writer) (*ServerConfig, error) {
 	fs.IntVar(&cfg.MaxClients, "max-clients", 100, "maximum concurrently registered clients")
 	fs.IntVar(&cfg.MaxStreams, "max-streams", 256, "maximum active relay streams per client")
 	fs.DurationVar(&cfg.HandshakeTimeout, "handshake-timeout", 10*time.Second, "TLS/yamux/control handshake timeout")
+	fs.StringVar(&cfg.StatusFile, "status-file", "", "write relay status JSON to this file (absolute path)")
 	fs.StringVar(&cfg.LogLevel, "log-level", "off", "log level: off, debug, info, warn, error")
 	fs.StringVar(&cfg.LogFormat, "log-format", "text", "log format: text or json")
 	fs.BoolVar(&verbose, "v", false, "enable info logs (shorthand for --log-level info)")
@@ -129,6 +132,9 @@ func ParseServer(args []string, out io.Writer) (*ServerConfig, error) {
 		if err := validateListenAnyPort(cfg.UDPListen); err != nil {
 			return nil, fmt.Errorf("--udp-listen: %w", err)
 		}
+	}
+	if cfg.StatusFile != "" && !filepath.IsAbs(cfg.StatusFile) {
+		return nil, errors.New("--status-file must be an absolute path")
 	}
 	if err := validateLog(cfg.LogLevel, cfg.LogFormat); err != nil {
 		return nil, err
