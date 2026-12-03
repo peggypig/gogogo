@@ -1,0 +1,43 @@
+[Unit]
+Description=gogogo client agent (example: node a)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gogogo
+Group=gogogo
+# Adjust --name, --expose/--forward and paths for each node. A single process
+# may both expose services and create local forwards.
+ExecStart=/usr/local/bin/gogogo client \
+  --server relay.example.com:7000 \
+  --name a \
+  --cert /etc/gogogo/a/tls.crt \
+  --key /etc/gogogo/a/tls.key \
+  --ca /etc/gogogo/a/ca.crt \
+  --expose ssh=127.0.0.1:22 \
+  --log-format json \
+  -v
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+LimitNOFILE=65536
+
+# Hardening: allow local service dialing, loopback listeners, and direct QUIC/UDP.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

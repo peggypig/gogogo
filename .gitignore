@@ -1,0 +1,11 @@
+/bin/
+/dist/
+/gogogo
+/gogogo.exe
+*.test
+*.out
+*.log
+
+# Never commit CA or node private material.
+pki/
+*.key

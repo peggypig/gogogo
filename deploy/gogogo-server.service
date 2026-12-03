@@ -1,0 +1,42 @@
+[Unit]
+Description=gogogo private relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gogogo
+Group=gogogo
+ExecStart=/usr/local/bin/gogogo server \
+  --listen :7000 \
+  --cert /etc/gogogo/relay/tls.crt \
+  --key /etc/gogogo/relay/tls.key \
+  --client-ca /etc/gogogo/relay/ca.crt \
+  --max-clients 100 \
+  --max-streams 256 \
+  --log-format json \
+  -v
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+LimitNOFILE=65536
+
+# Hardening: the relay needs TCP and UDP (direct-address observer) plus its
+# certificate files.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

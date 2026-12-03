@@ -1,0 +1,33 @@
+services:
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: gogogo:latest
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    ports:
+      - "7000:7000/tcp"
+      - "7000:7000/udp"
+    volumes:
+      # Mount only the public CA and the relay certificate/key.
+      # Never mount ca.key into the relay.
+      - ./certs/relay:/certs:ro
+    command:
+      - server
+      - --listen
+      - :7000
+      - --cert
+      - /certs/tls.crt
+      - --key
+      - /certs/tls.key
+      - --client-ca
+      - /certs/ca.crt
+      - --log-format
+      - json
+      - -v
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
