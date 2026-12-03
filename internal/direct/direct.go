@@ -627,6 +627,9 @@ func (m *Manager) untrackConn(conn *quic.Conn) {
 }
 
 // hostCandidates enumerates addresses that share the QUIC socket's port.
+// Loopback addresses are omitted: peers reject them so one node cannot make
+// another probe its own local services. A nil result means direct connections
+// have no usable local candidate and fall back to the relay.
 func hostCandidates(conn *net.UDPConn) []string {
 	la, ok := conn.LocalAddr().(*net.UDPAddr)
 	if !ok || la.Port == 0 {
@@ -636,7 +639,9 @@ func hostCandidates(conn *net.UDPConn) []string {
 	var ips []net.IP
 
 	if !la.IP.IsUnspecified() {
-		ips = append(ips, la.IP)
+		if !la.IP.IsLoopback() {
+			ips = append(ips, la.IP)
+		}
 	} else {
 		ipv4Only := la.IP.To4() != nil
 		ifaces, err := net.Interfaces()
@@ -656,7 +661,7 @@ func hostCandidates(conn *net.UDPConn) []string {
 					default:
 						continue
 					}
-					if ip == nil || ip.IsUnspecified() || ip.IsMulticast() ||
+					if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() ||
 						ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 						continue
 					}
@@ -681,9 +686,6 @@ func hostCandidates(conn *net.UDPConn) []string {
 		}
 		seen[candidate] = struct{}{}
 		out = append(out, candidate)
-	}
-	if len(out) == 0 {
-		out = append(out, net.JoinHostPort("127.0.0.1", port))
 	}
 	sort.Strings(out)
 	return out

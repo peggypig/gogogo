@@ -158,7 +158,7 @@ func TestDirectSignalingRejectsInvalidRequesterCandidates(t *testing.T) {
 	}
 	offer := &protocol.Message{
 		Type: protocol.TypeDirectOffer, From: "a", To: "b", Service: "echo", ID: req.ID,
-		Accept: true, Candidates: []string{"127.0.0.1:5000"},
+		Accept: true, Candidates: []string{"192.0.2.10:5000"},
 	}
 	if err := protocol.WriteMessage(upstream, offer); err != nil {
 		t.Fatalf("write offer: %v", err)
@@ -168,7 +168,7 @@ func TestDirectSignalingRejectsInvalidRequesterCandidates(t *testing.T) {
 		t.Fatalf("read relay offer: %v", err)
 	}
 	if resp.Type != protocol.TypeDirectOffer || !resp.Accept || len(resp.Candidates) != 1 ||
-		resp.Candidates[0] != "127.0.0.1:5000" {
+		resp.Candidates[0] != "192.0.2.10:5000" {
 		t.Fatalf("relay offer = %+v", resp)
 	}
 
@@ -204,7 +204,7 @@ func TestDirectSignalingRejectsSpoofedOffer(t *testing.T) {
 	}
 	if err := protocol.WriteMessage(upstream, &protocol.Message{
 		Type: protocol.TypeDirectOffer, From: "evil", To: "b", Service: "echo", ID: req.ID,
-		Accept: true, Candidates: []string{"127.0.0.1:5000"},
+		Accept: true, Candidates: []string{"192.0.2.10:5000"},
 	}); err != nil {
 		t.Fatalf("write offer: %v", err)
 	}

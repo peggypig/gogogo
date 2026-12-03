@@ -60,7 +60,7 @@ func startPair(t *testing.T, ca certPaths, opts pairOptions) (string, *runningCl
 	}
 	if opts.direct {
 		aCfg.Direct = "auto"
-		aCfg.DirectListen = "127.0.0.1:0"
+		aCfg.DirectListen = directListenAddr(t)
 	}
 	a := startClient(t, aCfg)
 	waitReady(t, a.client)
@@ -79,7 +79,7 @@ func startPair(t *testing.T, ca certPaths, opts pairOptions) (string, *runningCl
 	}
 	if opts.direct {
 		bCfg.Direct = "auto"
-		bCfg.DirectListen = "127.0.0.1:0"
+		bCfg.DirectListen = directListenAddr(t)
 	}
 	b := startClient(t, bCfg)
 	waitReady(t, b.client)

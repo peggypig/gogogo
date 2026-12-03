@@ -95,8 +95,9 @@ func NewSignalID() (string, error) {
 }
 
 // ValidCandidate reports whether s is a usable direct-connect candidate.
-// Unspecified, multicast and link-local addresses are rejected: they cannot
-// identify a peer and would turn signaling into a local network probe.
+// Unspecified, loopback, multicast and link-local addresses are rejected: they
+// cannot identify a remote peer and would turn signaling into a local network
+// probe.
 func ValidCandidate(s string) bool {
 	host, port, err := net.SplitHostPort(s)
 	if err != nil {
@@ -109,7 +110,8 @@ func ValidCandidate(s string) bool {
 	if ip == nil {
 		return false
 	}
-	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return false
 	}
 	if ip.Equal(net.IPv4bcast) {

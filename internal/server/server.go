@@ -12,6 +12,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -29,9 +30,9 @@ type Server struct {
 	logger    *slog.Logger
 	tlsConfig *tls.Config
 
-	mu       sync.Mutex
-	sessions map[string]*clientSession
-	slots    chan struct{}
+	mu         sync.Mutex
+	sessions   map[string]*clientSession
+	handshakes *handshakeLimiter
 
 	startedAt  time.Time
 	listenAddr string
@@ -59,6 +60,68 @@ type clientSession struct {
 	signalCount  int
 }
 
+// Handshake limits are independent from the registered-session limit. A
+// handshake slot covers TLS, certificate checks, yamux setup and the hello
+// exchange; it is released as soon as registration succeeds. Sessions are
+// bounded separately by cfg.MaxClients in register.
+const (
+	handshakeSlotFactor = 4
+	minHandshakeSlots   = 32
+	maxHandshakesPerIP  = 16
+)
+
+// handshakeLimiter bounds unauthenticated connections globally and per source
+// IP. The per-IP limit prevents a single host from filling every handshake
+// slot while keeping the global limit large enough for many NATed clients.
+type handshakeLimiter struct {
+	slots chan struct{}
+	perIP int
+
+	mu     sync.Mutex
+	active map[string]int
+}
+
+func newHandshakeLimiter(slots, perIP int) *handshakeLimiter {
+	return &handshakeLimiter{
+		slots:  make(chan struct{}, slots),
+		perIP:  perIP,
+		active: make(map[string]int),
+	}
+}
+
+func (l *handshakeLimiter) acquire(ip string) bool {
+	l.mu.Lock()
+	if l.perIP > 0 && l.active[ip] >= l.perIP {
+		l.mu.Unlock()
+		return false
+	}
+	l.active[ip]++
+	l.mu.Unlock()
+
+	select {
+	case l.slots <- struct{}{}:
+		return true
+	default:
+		l.releaseIP(ip)
+		return false
+	}
+}
+
+func (l *handshakeLimiter) release(ip string) {
+	<-l.slots
+	l.releaseIP(ip)
+}
+
+func (l *handshakeLimiter) releaseIP(ip string) {
+	l.mu.Lock()
+	if n := l.active[ip]; n > 1 {
+		l.active[ip] = n - 1
+	} else {
+		delete(l.active, ip)
+	}
+	l.mu.Unlock()
+}
+
 // New validates the server certificate and builds the relay.
 func New(cfg *config.ServerConfig, logger *slog.Logger) (*Server, error) {
 	if _, err := pki.ValidateNode(cfg.CertFile, cfg.KeyFile, cfg.ClientCAFile, "", false, true); err != nil {
@@ -68,17 +131,17 @@ func New(cfg *config.ServerConfig, logger *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	slotCount := cfg.MaxClients * 2
-	if slotCount < 8 {
-		slotCount = 8
+	handshakeSlots := cfg.MaxClients * handshakeSlotFactor
+	if handshakeSlots < minHandshakeSlots {
+		handshakeSlots = minHandshakeSlots
 	}
 	return &Server{
-		cfg:       cfg,
-		logger:    logger,
-		tlsConfig: tlsConfig,
-		sessions:  make(map[string]*clientSession),
-		slots:     make(chan struct{}, slotCount),
-		startedAt: time.Now().UTC(),
+		cfg:        cfg,
+		logger:     logger,
+		tlsConfig:  tlsConfig,
+		sessions:   make(map[string]*clientSession),
+		handshakes: newHandshakeLimiter(handshakeSlots, maxHandshakesPerIP),
+		startedAt:  time.Now().UTC(),
 	}, nil
 }
 
@@ -120,6 +183,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer close(done)
 
 	var wg sync.WaitGroup
+	var acceptBackoff time.Duration
 	for {
 		conn, err := tlsLn.Accept()
 		if err != nil {
@@ -127,27 +191,72 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 				wg.Wait()
 				return nil
 			}
+			if retryableAcceptError(err) {
+				if acceptBackoff == 0 {
+					acceptBackoff = 50 * time.Millisecond
+				} else {
+					acceptBackoff *= 2
+					if acceptBackoff > time.Second {
+						acceptBackoff = time.Second
+					}
+				}
+				s.logger.Warn("temporary accept error", "error", err, "retry_in", acceptBackoff)
+				select {
+				case <-ctx.Done():
+					wg.Wait()
+					return nil
+				case <-time.After(acceptBackoff):
+					continue
+				}
+			}
 			s.closeAll()
 			wg.Wait()
 			return fmt.Errorf("accept: %w", err)
 		}
-		select {
-		case s.slots <- struct{}{}:
-		default:
-			s.logger.Warn("relay connection limit reached", "remote", conn.RemoteAddr().String())
+		acceptBackoff = 0
+
+		ip := remoteIP(conn)
+		if !s.handshakes.acquire(ip) {
+			s.logger.Warn("relay handshake limit reached", "remote", conn.RemoteAddr().String())
 			_ = conn.Close()
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() { <-s.slots }()
-			s.serveConn(ctx, conn)
+			s.serveConn(ctx, conn, ip)
 		}()
 	}
 }
 
-func (s *Server) serveConn(ctx context.Context, raw net.Conn) {
+// retryableAcceptError reports whether a listen error is transient. Resource
+// exhaustion (EMFILE/ENFILE/ENOBUFS/ENOMEM) and aborted connections must not
+// tear down the relay and disconnect every registered client.
+func retryableAcceptError(err error) bool {
+	if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.ENOMEM) ||
+		errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func remoteIP(conn net.Conn) string {
+	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+	if err != nil {
+		return conn.RemoteAddr().String()
+	}
+	return host
+}
+
+func (s *Server) serveConn(ctx context.Context, raw net.Conn, ip string) {
+	var releaseOnce sync.Once
+	releaseHandshake := func() {
+		releaseOnce.Do(func() { s.handshakes.release(ip) })
+	}
+	defer releaseHandshake()
+
 	remote := raw.RemoteAddr().String()
 	tlsConn, ok := raw.(*tls.Conn)
 	if !ok {
@@ -254,6 +363,9 @@ func (s *Server) serveConn(ctx context.Context, raw net.Conn) {
 		s.logger.Warn("send registration acknowledgement failed", "client", name, "error", err)
 		return
 	}
+	// Registration is complete: from here on the session is bounded by
+	// cfg.MaxClients, not by the unauthenticated handshake pool.
+	releaseHandshake()
 	_ = ctrl.Close()
 	s.logger.Info("client registered", "client", name, "remote", remote, "services", len(exposes))
 	s.notifyStatus()

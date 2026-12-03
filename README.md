@@ -79,8 +79,8 @@ bin/gogogo version
 推送 `v*` 标签会触发 `.github/workflows/release.yml`：先运行 `go vet` 和测试，再通过 `make release` 构建六个平台的二进制，生成 `checksums.txt`，并创建对应的 GitHub Release。
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 Release 资产包括 `gogogo-linux-amd64`、`gogogo-linux-arm64`、`gogogo-darwin-amd64`、`gogogo-darwin-arm64`、`gogogo-windows-amd64.exe`、`gogogo-windows-arm64.exe` 和 `checksums.txt`。
@@ -188,10 +188,10 @@ ssh -p 2222 user@127.0.0.1
 
 - **无感切换**：本地连接创建时只检查“直连是否已经就绪”；未就绪立即走 relay，绝不等待直连协商。已建立的连接不会迁移路径。
 - **后台协商**：每个 `target` 在后台通过 relay 交换候选地址（本机地址 + relay 观测到的公网映射），双方用同一 UDP socket 进行 QUIC mTLS 握手和 NAT 打洞。一个 target 复用一条 QUIC 连接，每个业务连接使用一条 QUIC stream。
-- **共享安全逻辑**：QUIC 外层校验节点证书、CN、吊销列表；随后每条 stream 仍执行内层 TLS 1.3 mTLS，A 再次检查 allowlist、服务声明和吊销列表。服务名只出现在内层，relay 看不到直连数据或服务名。
+- **共享安全逻辑**：QUIC 外层校验节点证书、CN、吊销列表；随后每条 stream 仍执行内层 TLS 1.3 mTLS，A 再次检查 allowlist、服务声明和吊销列表。内层 TLS 只加密业务数据；服务名、目标节点、连接时间和字节数属于 relay 可见的元数据，直连数据不经过 relay。
 - **失败静默回退**：探测超时、候选不可达、对端禁用直连（`--direct off`）、relay 不支持直连时，均只在 debug 日志记录原因，新连接继续走 relay。
 - **网络变化**：直连丢失后后台会指数退避重新协商；relay 重连后会重新获取候选地址。旧连接不受影响。
-- **限制**：对称 NAT、严格的企业防火墙或禁用 UDP 的网络可能无法直连；这只会失去优化，不影响 relay 路径的正确性。双方必须都启用直连，且 relay 的 UDP 观测端口可达（仅在需要公网映射候选时）。
+- **限制**：对称 NAT、严格的企业防火墙或禁用 UDP 的网络可能无法直连；这只会失去优化，不影响 relay 路径的正确性。双方必须都启用直连，且 relay 的 UDP 观测端口可达（仅在需要公网映射候选时）。直连候选会忽略 loopback 地址，绑定到 `127.0.0.1` 的直连监听会回退到 relay。
 - **关闭方式**：`--direct off` 可分别关闭 relay 的直连能力或节点的直连能力；任意一侧关闭后不会建立直连。
 
 ## HTTP/HTTPS 上游
@@ -310,7 +310,7 @@ gogogo pki verify  --ca FILE --cert FILE [--dns NAME ...] [--ip ADDR ...]
 
 ## 访问控制
 
-默认策略：**同一 CA 签发并通过认证的任何客户端都可以访问 A 暴露的服务**。
+默认策略：**同一 CA 签发并通过认证的任何客户端都可以访问 A 暴露的服务**。空的 allowlist 不是“拒绝所有”：多设备部署应显式配置 `--allow-client`，否则任一节点被攻陷后都可以横向访问其他节点暴露的服务。
 
 - 在 relay 上限制哪些节点能接入：`--allowed-client a --allowed-client b`。
 - 在 A 上限制哪些节点能访问自己：`--allow-client b`。

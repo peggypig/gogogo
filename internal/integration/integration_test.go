@@ -673,6 +673,50 @@ func waitDirectReady(t *testing.T, c *client.Client, target string, timeout time
 	t.Fatalf("direct path to %s did not become ready within %s", target, timeout)
 }
 
+var (
+	directListenOnce  sync.Once
+	directListenValue string
+)
+
+// directListenAddr returns a loopback-free UDP listen address for direct-path
+// tests. Peers reject loopback candidates, so tests must bind the QUIC socket
+// to a real interface and advertise that address.
+func directListenAddr(t *testing.T) string {
+	t.Helper()
+	directListenOnce.Do(func() {
+		ifaces, err := net.Interfaces()
+		if err != nil {
+			return
+		}
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				var ip net.IP
+				switch v := a.(type) {
+				case *net.IPNet:
+					ip = v.IP
+				case *net.IPAddr:
+					ip = v.IP
+				}
+				if ip4 := ip.To4(); ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() {
+					directListenValue = net.JoinHostPort(ip4.String(), "0")
+					return
+				}
+			}
+		}
+	})
+	if directListenValue == "" {
+		t.Skip("no non-loopback IPv4 interface for direct-path tests")
+	}
+	return directListenValue
+}
+
 func TestDirectPathUsedWhenReady(t *testing.T) {
 	ca := initCA(t)
 	serverCert := issueCert(t, ca, "server", "server", []string{"relay.test"}, nil)
@@ -692,14 +736,14 @@ func TestDirectPathUsedWhenReady(t *testing.T) {
 	a := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "a", CertFile: aCert.cert, KeyFile: aCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Exposes: map[string]string{"echo": echoAddr},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, a.client)
 	listenAddr := freeAddr(t)
 	b := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "b", CertFile: bCert.cert, KeyFile: bCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Forwards: []config.Forward{{Listen: listenAddr, Target: "a", Service: "echo"}},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, b.client)
 
@@ -729,14 +773,14 @@ func TestDirectSurvivesRelayOutage(t *testing.T) {
 	a := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "a", CertFile: aCert.cert, KeyFile: aCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Exposes: map[string]string{"echo": echoAddr},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, a.client)
 	listenAddr := freeAddr(t)
 	b := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "b", CertFile: bCert.cert, KeyFile: bCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Forwards: []config.Forward{{Listen: listenAddr, Target: "a", Service: "echo"}},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, b.client)
 
@@ -783,7 +827,7 @@ func TestDirectFallsBackWhenPeerDisablesIt(t *testing.T) {
 	b := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "b", CertFile: bCert.cert, KeyFile: bCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Forwards: []config.Forward{{Listen: listenAddr, Target: "a", Service: "echo"}},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, b.client)
 
@@ -815,14 +859,14 @@ func TestDirectRelayDisabledKeepsTunnelWorking(t *testing.T) {
 	a := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "a", CertFile: aCert.cert, KeyFile: aCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Exposes: map[string]string{"echo": echoAddr},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, a.client)
 	listenAddr := freeAddr(t)
 	b := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "b", CertFile: bCert.cert, KeyFile: bCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Forwards: []config.Forward{{Listen: listenAddr, Target: "a", Service: "echo"}},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, b.client)
 
@@ -851,14 +895,14 @@ func TestDirectAllowlistPreventsCandidates(t *testing.T) {
 		Server: relay.addr, Name: "a", CertFile: aCert.cert, KeyFile: aCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Exposes: map[string]string{"echo": echoAddr},
 		AllowClients: map[string]struct{}{"c": {}},
-		Direct:       "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 2 * time.Second,
+		Direct:       "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 2 * time.Second,
 	})
 	waitReady(t, a.client)
 	listenAddr := freeAddr(t)
 	b := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "b", CertFile: bCert.cert, KeyFile: bCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Forwards: []config.Forward{{Listen: listenAddr, Target: "a", Service: "echo"}},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 2 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 2 * time.Second,
 	})
 	waitReady(t, b.client)
 
@@ -923,14 +967,14 @@ func TestDirectRenegotiatesAfterLoss(t *testing.T) {
 	a := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "a", CertFile: aCert.cert, KeyFile: aCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Exposes: map[string]string{"echo": echoAddr},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, a.client)
 	listenAddr := freeAddr(t)
 	b := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "b", CertFile: bCert.cert, KeyFile: bCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Forwards: []config.Forward{{Listen: listenAddr, Target: "a", Service: "echo"}},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, b.client)
 
@@ -969,14 +1013,14 @@ func TestDirectRevocationPreventsPath(t *testing.T) {
 		Server: relay.addr, Name: "a", CertFile: aCert.cert, KeyFile: aCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Exposes: map[string]string{"echo": echoAddr},
 		RevokedSerials: map[string]struct{}{pki.SerialString(bLeaf.SerialNumber): {}},
-		Direct:         "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 3 * time.Second,
+		Direct:         "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 3 * time.Second,
 	})
 	waitReady(t, a.client)
 	listenAddr := freeAddr(t)
 	b := startClient(t, &config.ClientConfig{
 		Server: relay.addr, Name: "b", CertFile: bCert.cert, KeyFile: bCert.key, CAFile: ca.cert,
 		ServerName: "relay.test", Forwards: []config.Forward{{Listen: listenAddr, Target: "a", Service: "echo"}},
-		Direct: "auto", DirectListen: "127.0.0.1:0", MaxStreams: 32, ConnectTimeout: 2 * time.Second,
+		Direct: "auto", DirectListen: directListenAddr(t), MaxStreams: 32, ConnectTimeout: 2 * time.Second,
 	})
 	waitReady(t, b.client)
 
