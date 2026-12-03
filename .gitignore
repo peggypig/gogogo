@@ -1,11 +1,35 @@
+# Build outputs
 /bin/
 /dist/
 /gogogo
 /gogogo.exe
 *.test
 *.out
+*.prof
+*.pprof
+
+# Logs
 *.log
 
-# Never commit CA or node private material.
+# Local PKI material. Runtime PKI lives in /pki; the Go package lives in
+# internal/pki and must stay tracked, so the directory rule is anchored to the
+# repository root. File patterns still catch generated material anywhere.
+/pki/
 *.key
 *.crt
+*.pem
+*.csr
+*.srl
+*.p12
+*.pfx
+
+# OS / editor noise
+.DS_Store
+._*
+*.swp
+*~
+
+# Local environment files
+.env
+.env.*
+!.env.example
